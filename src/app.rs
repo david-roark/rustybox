@@ -259,6 +259,7 @@ pub struct RustyBoxApp {
     language: AppLanguage,
     theme: TerminalTheme,
     ui_scale: f32,
+    last_native_pixels_per_point: f32,
     font_size: f32,
     terminal_font_family: String,
     search_open: bool,
@@ -588,6 +589,7 @@ impl RustyBoxApp {
             import_default_folder: "Imported".into(),
             import_status_msg: None,
             focus_search: false,
+            last_native_pixels_per_point: cc.egui_ctx.native_pixels_per_point().unwrap_or(1.0),
             tokio_runtime,
         };
 
@@ -2082,6 +2084,13 @@ impl eframe::App for RustyBoxApp {
             self.is_maximized_requested = true;
         }
 
+        // Detect monitor DPI changes (e.g. dragging RustyBox between 150% and 100% monitors)
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(self.last_native_pixels_per_point);
+        if (native_ppp - self.last_native_pixels_per_point).abs() > 0.01 {
+            self.last_native_pixels_per_point = native_ppp;
+            ctx.request_repaint();
+        }
+
         // Enforce UI zoom / font scale factor only when changed
         if (ctx.zoom_factor() - self.ui_scale).abs() > 0.001 {
             ctx.set_zoom_factor(self.ui_scale);
@@ -2298,7 +2307,7 @@ impl eframe::App for RustyBoxApp {
                         .inner_margin(egui::Margin::symmetric(5.0, 1.5))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("v1.4.14")
+                                RichText::new("v1.4.16")
                                     .color(Color32::from_rgb(147, 197, 253))
                                     .size(10.5)
                                     .strong(),
@@ -3138,7 +3147,7 @@ impl eframe::App for RustyBoxApp {
                             self.sidebar_tab = 1;
                         }
             }
-            let max_sidebar_w = (ctx.screen_rect().width() * 0.50).max(320.0);
+            let max_sidebar_w = (ctx.screen_rect().width() * 0.42).max(260.0);
             ctx.style_mut(|s| {
                 s.interaction.resize_grab_radius_side = 8.0;
             });
@@ -5104,6 +5113,8 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "🌐 Network Tools Suite (NetScan, Ping, Ports, Netstat)", "🌐 Bộ công cụ mạng (Quét mạng, Ping, Cổng, Netstat)"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(620.0, 480.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -5437,6 +5448,8 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "🔀 SSH Tunnels & Port Forwarding Dashboard", "🔀 Bảng điều khiển Đường hầm SSH & Chuyển tiếp cổng"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(840.0, 560.0))
                 .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -5820,6 +5833,8 @@ impl eframe::App for RustyBoxApp {
 
             egui::Window::new(tr(lang, "📋 Command Snippets (DevOps & SysAdmin Library)", "📋 Đoạn lệnh mẫu (Thư viện DevOps & SysAdmin)"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(840.0, 560.0))
                 .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -6934,6 +6949,8 @@ impl eframe::App for RustyBoxApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(740.0, 580.0))
                 .min_size(Vec2::new(600.0, 420.0))
                 .pivot(egui::Align2::CENTER_CENTER)
@@ -7368,6 +7385,8 @@ impl eframe::App for RustyBoxApp {
             let lang = self.language;
             egui::Window::new(tr(lang, "⚙ RustyBox Configuration & Preferences", "⚙ Cấu hình & Tùy chọn RustyBox"))
                 .open(&mut open)
+                .constrain_to(ctx.screen_rect())
+                .max_size((ctx.screen_rect().size() - Vec2::splat(16.0)).max(Vec2::new(320.0, 240.0)))
                 .default_size(Vec2::new(760.0, 540.0))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
@@ -7681,7 +7700,7 @@ impl eframe::App for RustyBoxApp {
                         ui.heading("🚀 RustyBox");
                         ui.label(RichText::new(tr(lang, "Complete Remote Toolbox & Terminal Suite in Pure Rust", "Bộ công cụ Terminal & Quản trị từ xa toàn diện viết bằng Rust")).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "Version v1.4.14", "Phiên bản v1.4.14")).color(Color32::from_rgb(147, 197, 253)).strong());
+                        ui.label(RichText::new(tr(lang, "Version v1.4.16", "Phiên bản v1.4.16")).color(Color32::from_rgb(147, 197, 253)).strong());
                         ui.add_space(8.0);
                         ui.label(tr(lang, "High-performance, zero-install, lightweight remote terminal toolbox.", "Gọn nhẹ, hiệu năng cao, không cần cài đặt."));
                         ui.label(tr(lang, "Runs natively on Windows, macOS, and Linux.", "Chạy trực tiếp trên Windows, macOS và Linux."));

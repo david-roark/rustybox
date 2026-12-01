@@ -761,16 +761,30 @@ pub fn render_new_session_dialog(
         tr(lang, "Session settings", "Tạo phiên kết nối mới")
     };
 
+    let screen = ctx.screen_rect();
+    let max_modal_w = (screen.width() - 16.0).max(360.0);
+    let max_modal_h = (screen.height() - 16.0).max(280.0);
+    let default_w = 880.0_f32.min(max_modal_w);
+    let default_h = 580.0_f32.min(max_modal_h);
+
     egui::Window::new(win_title)
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
-        .default_size(Vec2::new(880.0, 580.0))
+        .resizable(true)
+        .constrain_to(screen)
+        .default_size(Vec2::new(default_w, default_h))
+        .max_size(Vec2::new(max_modal_w, max_modal_h))
         .pivot(Align2::CENTER_CENTER)
-        .default_pos(ctx.screen_rect().center())
+        .default_pos(screen.center())
         .show(ctx, |ui| {
-            ui.set_min_width(856.0);
-            ui.set_max_width(856.0);
+            let inner_w = (default_w - 24.0).max(320.0);
+            ui.set_max_width(inner_w);
+
+            egui::ScrollArea::vertical()
+                .id_salt("session_settings_scroll")
+                .max_height((max_modal_h - 95.0).max(180.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
 
             // 1. RUSTYBOX TOP PROTOCOL SELECTOR STRIP (9 Protocols with Vector Icons)
             egui::Frame::none()
@@ -1684,6 +1698,9 @@ pub fn render_new_session_dialog(
                 ui.add_space(2.0);
             }
 
+            }); // End session_settings_scroll
+
+            ui.add_space(4.0);
             // 4. CENTERED RUSTYBOX OK / CANCEL BUTTONS
             let (ok_clicked, cancel_clicked) =
                 rusty_ok_cancel_buttons(ui, tr(lang, "✔  OK", "✔  Lưu"), tr(lang, "✖  Cancel", "✖  Hủy"));

@@ -1668,10 +1668,15 @@ impl FileExplorer {
         }
 
         let new_path = self.current_path.join(trimmed);
-        if let Err(e) = fs::write(&new_path, "") {
-            self.error_message = Some(format!("Create file failed: {}", e));
-        } else {
-            self.refresh();
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&new_path)
+        {
+            Ok(_) => self.refresh(),
+            Err(e) => {
+                self.error_message = Some(format!("Create file failed: {}", e));
+            }
         }
     }
 
@@ -3333,5 +3338,25 @@ mod tests {
         });
         explorer.poll();
         assert_eq!(explorer.current_path, PathBuf::from("/opt/app"));
+    }
+
+    #[test]
+    fn test_create_file_does_not_truncate_existing_local_file() {
+        let tmp = std::env::temp_dir().join(format!(
+            "rustybox_test_create_new_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp);
+        let target = tmp.join("existing.txt");
+        fs::write(&target, "important_data").unwrap();
+
+        let mut explorer = FileExplorer::new();
+        explorer.is_remote = false;
+        explorer.current_path = tmp.clone();
+        explorer.create_file("existing.txt");
+
+        assert!(explorer.error_message.is_some());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "important_data");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

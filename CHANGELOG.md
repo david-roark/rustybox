@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.4.16] - 2026-12-01
+### Fixed & Hardened (SFTP Safety, Atomic Transfers & POSIX Path/Command Handling)
+- **Atomic Single-File Upload & Download with Flush Verification (`src/sftp/remote.rs`):**
+  - Single-file uploads and downloads now stream to a `.rustybox.part` temporary file and explicitly check `flush()` before atomically renaming over the target path. Cancelling or hitting disk-full (`ENOSPC`)/I/O errors cleans up only the `.part` file, leaving any existing destination file intact and preventing false-success notices.
+- **Prevent Silent File Truncation on `New File` (`src/sftp/mod.rs`, `src/sftp/remote.rs`):**
+  - Local `create_file` now uses `OpenOptions::create_new(true)` and remote `SftpCommand::CreateFile` checks `sftp.stat(...)` before creating, preventing accidental 0-byte truncation of existing files (with unit test coverage).
+- **Shell-Safe Remote Disk Usage & POSIX Filename Preservation (`src/sftp/remote.rs`):**
+  - Escaped single quotes in `fetch_remote_disk` and switched to `df -P -k` (removing hardcoded fallback numbers on parse failure).
+  - Updated `read_sftp_dir_sudo` to use `splitn(7, '\t')` so filenames containing tabs are not truncated, and preserved literal backslashes in POSIX entry names inside `read_sftp_dir`.
+- **Propagate Recursive Folder Transfer Errors (`src/sftp/remote.rs`):**
+  - `upload_dir_recursive` and `download_dir_recursive` now propagate directory traversal errors and verify per-file `flush()` instead of silently succeeding on unreadable subdirectories.
+
+## [v1.4.15] - 2026-12-01
+### Improved (Mixed-DPI Multi-Monitor Ergonomics — e.g. `150%` + `100%`)
+- **Responsive & Screen-Clamped Modals (`src/app.rs`, `src/session/ui.rs`, `src/sftp/ui.rs`):**
+  - Made `Session settings` resizable with a vertical `ScrollArea` and pinned `OK / Cancel` footer, and added `.constrain_to(ctx.screen_rect())` + `.max_size(...)` to `Network Tools`, `SSH Tunnels`, `Command Snippets`, `RustyBox passwords settings`, `Configuration`, and `File Already Exists` so modals stay usable when moving from a `100%` monitor to a `150%` high-DPI monitor.
+  - Triggered immediate `ctx.request_repaint()` when `native_pixels_per_point()` changes and capped `max_sidebar_w` to `(screen_width * 0.42).max(260.0)`.
+- **Debounced Terminal PTY Resize & Physical-Pixel Grid Snapping (`src/terminal/widget.rs`):**
+  - Debounced PTY `resize(rows, cols)` by `60ms` when dragging across DPI boundaries to avoid flooding SSH `window-change` packets, and snapped `char_width` / `row_height` to physical pixels via `pixels_per_point()` for crisp text at `150%`.
+
 ## [v1.4.14] - 2026-11-28
 ### Improved (UI Responsiveness, Terminal Rendering Throughput & SFTP Polling)
 - **Batched Terminal ASCII Text Rendering & URL Fast-Path (`src/terminal/widget.rs`):**

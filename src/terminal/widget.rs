@@ -126,17 +126,22 @@ impl<'a> TerminalWidget<'a> {
 
         let mut action = TerminalAction::None;
 
-        // Dynamic Monospace font setup
+        // Dynamic Monospace font setup (snapped to physical pixel boundaries for 150% / mixed-DPI crispness)
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
         let font_id = FontId::new(self.font_size, self.font_family.clone());
-        let char_width = ui.fonts(|f| f.glyph_width(&font_id, 'M')).max(6.0);
-        let row_height = ui.fonts(|f| f.row_height(&font_id)).max(12.0);
+        let raw_char_w = ui.fonts(|f| f.glyph_width(&font_id, 'M')).max(6.0);
+        let raw_row_h = ui.fonts(|f| f.row_height(&font_id)).max(12.0);
+        let char_width = ((raw_char_w * ppp).round() / ppp).max(6.0);
+        let row_height = ((raw_row_h * ppp).round() / ppp).max(12.0);
 
         let scrollbar_reserve = 10.0_f32;
         let text_area_w = (rect.width() - scrollbar_reserve).max(char_width * 20.0);
         let cols = ((text_area_w / char_width).floor() as u16).max(20);
         let rows = ((rect.height() / row_height).floor() as u16).max(5);
 
-        // Resize PTY if dimensions changed
+        // Debounced PTY resize so dragging across monitors (150% <-> 100%) doesn't flood SSH window-change
+        let resize_state_id = response.id.with("term_resize_debounce");
+        let now = std::time::Instant::now();
         let (
             scrollback_len,
             mut scrollback_offset,
@@ -147,10 +152,35 @@ impl<'a> TerminalWidget<'a> {
         ) = {
             let mut p = self.session.parser.lock();
             let (cur_r_nz, cur_c_nz) = p.screen().size();
-            if cur_r_nz.get() != rows || cur_c_nz.get() != cols {
-                drop(p);
-                self.session.resize(rows, cols);
-                p = self.session.parser.lock();
+            let cur_r = cur_r_nz.get();
+            let cur_c = cur_c_nz.get();
+            if cur_r != rows || cur_c != cols {
+                let prev_state: Option<(u16, u16, std::time::Instant)> =
+                    ui.data(|d| d.get_temp(resize_state_id));
+                let should_resize = match prev_state {
+                    Some((pr, pc, changed_at)) if pr == rows && pc == cols => {
+                        now.duration_since(changed_at).as_millis() >= 60
+                    }
+                    _ => {
+                        ui.data_mut(|d| d.insert_temp(resize_state_id, (rows, cols, now)));
+                        false
+                    }
+                };
+                if should_resize {
+                    drop(p);
+                    self.session.resize(rows, cols);
+                    ui.data_mut(|d| {
+                        d.remove::<(u16, u16, std::time::Instant)>(resize_state_id);
+                    });
+                    p = self.session.parser.lock();
+                } else {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(65));
+                }
+            } else {
+                ui.data_mut(|d| {
+                    d.remove::<(u16, u16, std::time::Instant)>(resize_state_id);
+                });
             }
             let sc = p.screen();
             (

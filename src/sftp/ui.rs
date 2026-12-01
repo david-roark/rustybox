@@ -1994,6 +1994,7 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .constrain_to(ui.ctx().screen_rect())
             .default_size(Vec2::new(450.0, 175.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ui.ctx(), |ui| {

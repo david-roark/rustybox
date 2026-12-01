@@ -562,6 +562,10 @@ fn run_sftp_worker(
             SftpCommand::CreateFile(remote_path) => {
                 let clean_remote = remote_path.replace('\\', "/");
                 if let Some((ref sess, ref sftp, ref cfg, ..)) = current_sess {
+                    if sftp.stat(Path::new(&clean_remote)).is_ok() {
+                        let _ = event_tx.send(SftpEvent::OperationError("File already exists".into()));
+                        continue;
+                    }
                     match sftp.create(Path::new(&clean_remote)) {
                         Ok(_) => {
                             let _ = event_tx.send(SftpEvent::OperationSuccess("File created on VPS".into()));
@@ -801,8 +805,9 @@ fn run_sftp_worker(
                         }
                     }
 
+                    let remote_part = format!("{}.rustybox.part", remote_path);
                     match std::fs::File::open(&local_path) {
-                        Ok(lf) => match sftp.create(Path::new(&remote_path)) {
+                        Ok(lf) => match sftp.create(Path::new(&remote_part)) {
                             Ok(mut rf) => {
                                 let mut lf = std::io::BufReader::with_capacity(512 * 1024, lf);
                                 let mut buffer = [0u8; 512 * 1024];
@@ -857,15 +862,37 @@ fn run_sftp_worker(
 
                                 if cancelled {
                                     drop(rf);
-                                    let _ = sftp.unlink(Path::new(&remote_path));
+                                    let _ = sftp.unlink(Path::new(&remote_part));
                                     let _ = event_tx.send(SftpEvent::TransferFinished("Upload cancelled by user.".into()));
                                 } else if let Some(err) = transfer_error {
                                     drop(rf);
-                                    let _ = sftp.unlink(Path::new(&remote_path));
+                                    let _ = sftp.unlink(Path::new(&remote_part));
                                     let _ = event_tx.send(SftpEvent::OperationError(err));
+                                } else if let Err(e) = rf.flush() {
+                                    drop(rf);
+                                    let _ = sftp.unlink(Path::new(&remote_part));
+                                    let _ = event_tx.send(SftpEvent::OperationError(format!("Remote flush error: {}", e)));
                                 } else {
-                                    let _ = rf.flush();
-                                    let _ = event_tx.send(SftpEvent::TransferFinished(format!("Uploaded '{}' to VPS", file_name)));
+                                    drop(rf);
+                                    let rename_res = sftp
+                                        .rename(
+                                            Path::new(&remote_part),
+                                            Path::new(&remote_path),
+                                            Some(ssh2::RenameFlags::OVERWRITE),
+                                        )
+                                        .or_else(|_| {
+                                            let _ = sftp.unlink(Path::new(&remote_path));
+                                            sftp.rename(Path::new(&remote_part), Path::new(&remote_path), None)
+                                        });
+                                    match rename_res {
+                                        Ok(_) => {
+                                            let _ = event_tx.send(SftpEvent::TransferFinished(format!("Uploaded '{}' to VPS", file_name)));
+                                        }
+                                        Err(e) => {
+                                            let _ = sftp.unlink(Path::new(&remote_part));
+                                            let _ = event_tx.send(SftpEvent::OperationError(format!("Remote rename error: {}", e)));
+                                        }
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -920,8 +947,9 @@ fn run_sftp_worker(
                         }
                     }
 
+                    let local_part = PathBuf::from(format!("{}.rustybox.part", local_path.display()));
                     match sftp.open(p) {
-                        Ok(mut rf) => match std::fs::File::create(&local_path) {
+                        Ok(mut rf) => match std::fs::File::create(&local_part) {
                             Ok(lf) => {
                                 let mut lf = std::io::BufWriter::with_capacity(512 * 1024, lf);
                                 let mut buffer = [0u8; 512 * 1024];
@@ -976,15 +1004,27 @@ fn run_sftp_worker(
 
                                 if cancelled {
                                     drop(lf);
-                                    let _ = std::fs::remove_file(&local_path);
+                                    let _ = std::fs::remove_file(&local_part);
                                     let _ = event_tx.send(SftpEvent::TransferFinished("Download cancelled by user.".into()));
                                 } else if let Some(err) = transfer_error {
                                     drop(lf);
-                                    let _ = std::fs::remove_file(&local_path);
+                                    let _ = std::fs::remove_file(&local_part);
                                     let _ = event_tx.send(SftpEvent::OperationError(err));
+                                } else if let Err(e) = lf.flush() {
+                                    drop(lf);
+                                    let _ = std::fs::remove_file(&local_part);
+                                    let _ = event_tx.send(SftpEvent::OperationError(format!("Local flush error: {}", e)));
                                 } else {
-                                    let _ = lf.flush();
-                                    let _ = event_tx.send(SftpEvent::TransferFinished(format!("Downloaded to '{}'", local_path.display())));
+                                    drop(lf);
+                                    match std::fs::rename(&local_part, &local_path) {
+                                        Ok(_) => {
+                                            let _ = event_tx.send(SftpEvent::TransferFinished(format!("Downloaded to '{}'", local_path.display())));
+                                        }
+                                        Err(e) => {
+                                            let _ = std::fs::remove_file(&local_part);
+                                            let _ = event_tx.send(SftpEvent::OperationError(format!("Local rename error: {}", e)));
+                                        }
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -1061,11 +1101,12 @@ fn upload_dir_recursive(
         all_dirs: &mut Vec<PathBuf>,
         all_files: &mut Vec<(PathBuf, PathBuf, u64)>,
         total_bytes: &mut u64,
-    ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
+    ) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("Cannot read local dir '{}': {}", dir.display(), e))?;
+        for entry_res in entries {
+            let entry = entry_res
+                .map_err(|e| format!("Error reading entry in '{}': {}", dir.display(), e))?;
             let p = entry.path();
             let Ok(rel) = p.strip_prefix(base).map(|r| r.to_path_buf()) else {
                 continue;
@@ -1073,21 +1114,22 @@ fn upload_dir_recursive(
             if rel.as_os_str().is_empty() {
                 continue;
             }
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
+            let ft = entry
+                .file_type()
+                .map_err(|e| format!("Cannot inspect '{}': {}", p.display(), e))?;
             if ft.is_dir() {
                 all_dirs.push(rel);
-                collect_dir_entries(base, &p, all_dirs, all_files, total_bytes);
+                collect_dir_entries(base, &p, all_dirs, all_files, total_bytes)?;
             } else if ft.is_file() {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 *total_bytes += len;
                 all_files.push((p, rel, len));
             }
         }
+        Ok(())
     }
 
-    collect_dir_entries(local_dir, local_dir, &mut all_dirs, &mut all_files, &mut total_bytes);
+    collect_dir_entries(local_dir, local_dir, &mut all_dirs, &mut all_files, &mut total_bytes)?;
 
     let _ = sftp.mkdir(Path::new(remote_base), 0o755);
     for d in &all_dirs {
@@ -1151,7 +1193,8 @@ fn upload_dir_recursive(
                 }));
             }
         }
-        let _ = rf.flush();
+        rf.flush()
+            .map_err(|e| format!("Error flushing remote '{}': {}", dest_str, e))?;
     }
 
     Ok(file_count)
@@ -1174,7 +1217,7 @@ fn collect_remote_entries(
             let is_symlink = stat.perm.map(|perm| (perm & 0o170000) == 0o120000).unwrap_or(false);
             if stat.is_dir() && !is_symlink {
                 dirs.push(rel.to_path_buf());
-                let _ = collect_remote_entries(sftp, &p, base_dir, dirs, files);
+                collect_remote_entries(sftp, &p, base_dir, dirs, files)?;
             } else {
                 let sz = stat.size.unwrap_or(0);
                 files.push((p.clone(), rel.to_path_buf(), sz));
@@ -1263,7 +1306,8 @@ fn download_dir_recursive(
                 }));
             }
         }
-        let _ = lf.flush();
+        lf.flush()
+            .map_err(|e| format!("Error flushing local '{}': {}", loc_f.display(), e))?;
     }
 
     Ok(file_count)
@@ -1548,7 +1592,13 @@ fn read_sftp_dir(
             }
         };
 
-        let clean_path = entry_path.to_string_lossy().replace('\\', "/");
+        let clean_dir_norm = dir_path.replace('\\', "/");
+        let clean_dir_trimmed = clean_dir_norm.trim_end_matches('/');
+        let clean_path = if clean_dir_trimmed.is_empty() {
+            format!("/{}", name)
+        } else {
+            format!("{}/{}", clean_dir_trimmed, name)
+        };
         let entry_path_clean = PathBuf::from(clean_path);
 
         let item = FileEntry {
@@ -1599,14 +1649,14 @@ fn format_mode(perm: u32, is_dir: bool) -> String {
 
 fn fetch_remote_disk(sess: &ssh2::Session, dir_path: &str) -> Result<(u64, u64, f32), String> {
     let mut ch = sess.channel_session().map_err(|e| format!("Channel error: {}", e))?;
-    let cmd = format!("df -k '{}' 2>/dev/null | tail -1", dir_path);
+    let cmd = format!("df -P -k '{}' 2>/dev/null | tail -1", dir_path.replace('\'', "'\\''"));
     ch.exec(&cmd).map_err(|e| format!("Exec error: {}", e))?;
 
     let mut out = String::new();
     let _ = ch.read_to_string(&mut out);
     let _ = ch.wait_close();
 
-    // Parse df output: Filesystem 1K-blocks Used Available Use% Mounted
+    // Parse POSIX df output: Filesystem 1024-blocks Used Available Capacity Mounted
     let parts: Vec<&str> = out.split_whitespace().collect();
     if parts.len() >= 5
         && let (Ok(total_k), Ok(used_k)) = (parts[1].parse::<u64>(), parts[2].parse::<u64>()) {
@@ -1620,7 +1670,7 @@ fn fetch_remote_disk(sess: &ssh2::Session, dir_path: &str) -> Result<(u64, u64, 
             return Ok((used, total, pct));
         }
 
-    Ok((8_589_934_592, 107_374_182_400, 8.0))
+    Err("Failed to parse remote disk usage".into())
 }
 
 fn execute_remote_cmd(sess: &ssh2::Session, cmd: &str) -> Result<String, String> {
@@ -1737,7 +1787,7 @@ pub fn read_sudo_dir(
     let mut files = Vec::new();
 
     for line in output.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
+        let parts: Vec<&str> = line.splitn(7, '\t').collect();
         if parts.len() < 7 {
             continue;
         }
