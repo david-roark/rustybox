@@ -127,6 +127,7 @@ pub struct FileExplorer {
     pub remote_sessions: HashMap<String, RemoteSessionState>,
     // View & RustyBox SFTP options
     pub show_hidden: bool,
+    pub name_filter: String,
     pub sort_column: SftpSortColumn,
     pub sort_ascending: bool,
     pub col_name_width_override: Option<f32>,
@@ -236,6 +237,7 @@ impl FileExplorer {
             last_synced_terminal_cwd: None,
             remote_sessions: HashMap::new(),
             show_hidden: true,
+            name_filter: String::new(),
             sort_column: SftpSortColumn::Name,
             sort_ascending: true,
             col_name_width_override: None,
@@ -661,9 +663,13 @@ impl FileExplorer {
     pub fn apply_remote_filter_and_sort(&mut self) {
         let mut dirs = Vec::new();
         let mut files = Vec::new();
+        let filter_needle = self.name_filter.trim().to_lowercase();
 
         for item in &self.remote_raw_entries {
             if !self.show_hidden && item.is_hidden {
+                continue;
+            }
+            if !filter_needle.is_empty() && !item.name.to_lowercase().contains(&filter_needle) {
                 continue;
             }
             if item.is_dir {
@@ -1025,6 +1031,7 @@ impl FileExplorer {
 
     pub fn set_path(&mut self, path: PathBuf) {
         self.clear_selection();
+        self.name_filter.clear();
         if self.is_remote {
             let normalized = match self.remote_os {
                 RemoteOsKind::Posix => {
@@ -1264,12 +1271,16 @@ impl FileExplorer {
             Ok(read_dir) => {
                 let mut dirs = Vec::new();
                 let mut files = Vec::new();
+                let filter_needle = self.name_filter.trim().to_lowercase();
 
                 for entry in read_dir.flatten() {
                     let path = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
                     let is_hidden = name.starts_with('.');
                     if !self.show_hidden && is_hidden {
+                        continue;
+                    }
+                    if !filter_needle.is_empty() && !name.to_lowercase().contains(&filter_needle) {
                         continue;
                     }
 

@@ -266,6 +266,9 @@ pub struct RustyBoxApp {
     search_query: String,
     // Multi-line paste confirmation (MobaXterm TFORMCHECKCLIPBOARD)
     pending_paste_text: Option<String>,
+    skip_multiline_paste_confirm: bool,
+    pending_close_tab_idx: Option<usize>,
+    focus_terminal_requested: bool,
     paste_protection_enabled: bool,
     copy_on_select: bool,
     auto_log_sessions: bool,
@@ -382,6 +385,7 @@ impl RustyBoxApp {
             || self.rename_session_target.is_some()
             || self.rename_folder_target.is_some()
             || self.pending_paste_text.is_some()
+            || self.pending_close_tab_idx.is_some()
             || self.show_new_cred_modal
             || self.show_highlight_modal
             || self.explorer.is_any_modal_open()
@@ -513,6 +517,9 @@ impl RustyBoxApp {
             search_open: false,
             search_query: String::new(),
             pending_paste_text: None,
+            skip_multiline_paste_confirm: false,
+            pending_close_tab_idx: None,
+            focus_terminal_requested: false,
             paste_protection_enabled,
             copy_on_select,
             auto_log_sessions: config.auto_log_sessions,
@@ -2121,6 +2128,7 @@ impl eframe::App for RustyBoxApp {
                 self.is_home_active = false;
                 self.active_tab_idx = (self.active_tab_idx + 1) % self.open_tabs.len();
                 self.sync_sidebar_with_active_tab();
+                self.focus_terminal_requested = true;
             }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp))
             && !self.open_tabs.is_empty() {
@@ -2131,6 +2139,7 @@ impl eframe::App for RustyBoxApp {
                     self.active_tab_idx - 1
                 };
                 self.sync_sidebar_with_active_tab();
+                self.focus_terminal_requested = true;
             }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.search_open = true;
@@ -2307,7 +2316,7 @@ impl eframe::App for RustyBoxApp {
                         .inner_margin(egui::Margin::symmetric(5.0, 1.5))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("v1.4.16")
+                                RichText::new("v1.42")
                                     .color(Color32::from_rgb(147, 197, 253))
                                     .size(10.5)
                                     .strong(),
@@ -4039,6 +4048,7 @@ impl eframe::App for RustyBoxApp {
                 self.scroll_active_tab_into_view = true;
                 self.selected_sidebar_session_id = self.open_tabs.get(idx).and_then(|t| t.session_def.as_ref()).map(|def| def.id.clone());
                 self.sync_active_tab_sftp();
+                self.focus_terminal_requested = true;
                 ctx.memory_mut(|m| {
                     if let Some(fid) = m.focused() {
                         m.surrender_focus(fid);
@@ -4159,19 +4169,29 @@ impl eframe::App for RustyBoxApp {
 
                 if let Some(close_idx) = close_tab_idx
                     && close_idx < self.open_tabs.len() {
-                        let mut closed = self.open_tabs.remove(close_idx);
-                        closed.session.kill();
-                        if self.open_tabs.is_empty() {
-                            self.is_home_active = true;
-                            self.active_tab_idx = 0;
-                            self.sidebar_tab = 0;
-                        } else if self.active_tab_idx >= self.open_tabs.len() {
-                            self.active_tab_idx = self.open_tabs.len() - 1;
-                        } else if self.active_tab_idx > close_idx {
-                            self.active_tab_idx = self.active_tab_idx.saturating_sub(1);
+                        let shift_held = ctx.input(|i| i.modifiers.shift);
+                        let should_confirm = !shift_held && self.open_tabs.get(close_idx).map(|t| {
+                            t.session.is_alive()
+                                && t.session_def.as_ref().is_some_and(|def| matches!(def.session_type, SessionType::Ssh { .. }))
+                        }).unwrap_or(false);
+                        if should_confirm {
+                            self.pending_close_tab_idx = Some(close_idx);
+                        } else {
+                            let mut closed = self.open_tabs.remove(close_idx);
+                            closed.session.kill();
+                            if self.open_tabs.is_empty() {
+                                self.is_home_active = true;
+                                self.active_tab_idx = 0;
+                                self.sidebar_tab = 0;
+                            } else if self.active_tab_idx >= self.open_tabs.len() {
+                                self.active_tab_idx = self.open_tabs.len() - 1;
+                            } else if self.active_tab_idx > close_idx {
+                                self.active_tab_idx = self.active_tab_idx.saturating_sub(1);
+                            }
+                            self.cleanup_unused_remote_sftp_sessions();
+                            self.sync_sidebar_with_active_tab();
+                            self.focus_terminal_requested = !self.is_home_active && !self.open_tabs.is_empty();
                         }
-                        self.cleanup_unused_remote_sftp_sessions();
-                        self.sync_sidebar_with_active_tab();
                     }
 
                 ui.add_space(2.0);
@@ -4646,6 +4666,7 @@ impl eframe::App for RustyBoxApp {
                     if ui.small_button(tr(lang, "✖ Close (Esc)", "✖ Đóng (Esc)")).clicked() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.search_open = false;
                         self.search_query.clear();
+                        self.focus_terminal_requested = true;
                     }
                 });
                 ui.separator();
@@ -4740,6 +4761,15 @@ impl eframe::App for RustyBoxApp {
                 let _ = pane_idx;
                 widget.ui(ui, broadcast_tx)
             };
+
+            if self.focus_terminal_requested && !modal_open && !self.search_open {
+                ctx.memory_mut(|m| {
+                    if let Some(fid) = m.focused() {
+                        m.surrender_focus(fid);
+                    }
+                });
+                self.focus_terminal_requested = false;
+            }
 
             match self.split_mode {
                 SplitMode::Single => {
@@ -4933,7 +4963,7 @@ impl eframe::App for RustyBoxApp {
         // Handle Action from Terminal
         match triggered_action {
             TerminalAction::MultiLinePaste(text) => {
-                if self.paste_protection_enabled {
+                if self.paste_protection_enabled && !self.skip_multiline_paste_confirm {
                     self.pending_paste_text = Some(text);
                 } else if let Some(tab) = self.open_tabs.get_mut(self.active_tab_idx)
                     && let Ok(bytes) = tab.session.paste_text(&text)
@@ -4988,6 +5018,7 @@ impl eframe::App for RustyBoxApp {
                     self.active_tab_idx = (self.active_tab_idx + 1) % self.open_tabs.len();
                     self.sync_sidebar_with_active_tab();
                     self.scroll_active_tab_into_view = true;
+                    self.focus_terminal_requested = true;
                 }
             }
             TerminalAction::PrevTab
@@ -5000,6 +5031,7 @@ impl eframe::App for RustyBoxApp {
                     };
                     self.sync_sidebar_with_active_tab();
                     self.scroll_active_tab_into_view = true;
+                    self.focus_terminal_requested = true;
                 }
             _ => {}
         }
@@ -5043,15 +5075,25 @@ impl eframe::App for RustyBoxApp {
                         });
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut self.skip_multiline_paste_confirm,
+                        tr(lang, "Don't ask again in this session", "Không hỏi lại trong phiên này"),
+                    );
+                    ui.add_space(6.0);
+                    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        close = true;
+                    } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
+                        run_paste = true;
+                    }
                     ui.horizontal(|ui| {
-                        if ui.add_sized([160.0, 26.0], egui::Button::new(RichText::new(tr(lang, "✔ Execute in Terminal", "✔ Thực thi trong Terminal")).strong().color(Color32::from_rgb(80, 240, 120)))).clicked() {
+                        if ui.add_sized([160.0, 26.0], egui::Button::new(RichText::new(tr(lang, "✔ Execute (Ctrl+Enter)", "✔ Thực thi (Ctrl+Enter)")).strong().color(Color32::from_rgb(80, 240, 120)))).clicked() {
                             run_paste = true;
                         }
                         if ui.add_sized([110.0, 26.0], egui::Button::new(tr(lang, "📋 Copy Text", "📋 Sao chép"))).on_hover_text(tr(lang, "Copy all command text to clipboard", "Sao chép toàn bộ nội dung lệnh vào clipboard")).clicked() {
                             copy_pending = true;
                         }
-                        if ui.add_sized([80.0, 26.0], egui::Button::new(tr(lang, "Cancel", "Hủy"))).clicked() {
+                        if ui.add_sized([90.0, 26.0], egui::Button::new(tr(lang, "Cancel (Esc)", "Hủy (Esc)"))).clicked() {
                             close = true;
                         }
                     });
@@ -5071,8 +5113,77 @@ impl eframe::App for RustyBoxApp {
                             && self.multi_exec_enabled {
                                 let _ = self.broadcast_tx.send(bytes);
                             }
+                self.focus_terminal_requested = true;
             } else if close {
                 self.pending_paste_text = None;
+                self.focus_terminal_requested = true;
+            }
+        }
+
+        // Confirm closing an active SSH tab (prevents accidental disconnects)
+        if let Some(target_idx) = self.pending_close_tab_idx {
+            if target_idx >= self.open_tabs.len() {
+                self.pending_close_tab_idx = None;
+            } else {
+                let tab_title = self.open_tabs[target_idx].title.clone();
+                let mut confirm_close = false;
+                let mut cancel_close = false;
+                egui::Window::new(tr(lang, "Close Active SSH Session?", "Đóng phiên SSH đang kết nối?"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .fixed_size(egui::vec2(380.0, 0.0))
+                    .pivot(egui::Align2::CENTER_CENTER)
+                    .default_pos(ctx.screen_rect().center())
+                    .constrain_to(ctx.screen_rect())
+                    .show(ctx, |ui| {
+                        let msg = match lang {
+                            AppLanguage::English => format!("Tab \"{}\" still has an active SSH connection.", tab_title),
+                            AppLanguage::Vietnamese => format!("Tab \"{}\" vẫn đang kết nối SSH.", tab_title),
+                        };
+                        ui.label(msg);
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr(lang, "Tip: Hold Shift while clicking × to close immediately.", "Mẹo: Giữ Shift khi bấm × để đóng nhanh không cần hỏi."))
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.add_space(10.0);
+                        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel_close = true;
+                        } else if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            confirm_close = true;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_sized([130.0, 26.0], egui::Button::new(RichText::new(tr(lang, "Close Tab (Enter)", "Đóng tab (Enter)")).color(Color32::from_rgb(248, 113, 113)).strong())).clicked() {
+                                confirm_close = true;
+                            }
+                            if ui.add_sized([110.0, 26.0], egui::Button::new(tr(lang, "Keep Open (Esc)", "Giữ lại (Esc)"))).clicked() {
+                                cancel_close = true;
+                            }
+                        });
+                    });
+                if confirm_close {
+                    self.pending_close_tab_idx = None;
+                    if target_idx < self.open_tabs.len() {
+                        let mut closed = self.open_tabs.remove(target_idx);
+                        closed.session.kill();
+                        if self.open_tabs.is_empty() {
+                            self.is_home_active = true;
+                            self.active_tab_idx = 0;
+                            self.sidebar_tab = 0;
+                        } else if self.active_tab_idx >= self.open_tabs.len() {
+                            self.active_tab_idx = self.open_tabs.len() - 1;
+                        } else if self.active_tab_idx > target_idx {
+                            self.active_tab_idx = self.active_tab_idx.saturating_sub(1);
+                        }
+                        self.cleanup_unused_remote_sftp_sessions();
+                        self.sync_sidebar_with_active_tab();
+                        self.focus_terminal_requested = !self.is_home_active && !self.open_tabs.is_empty();
+                    }
+                } else if cancel_close {
+                    self.pending_close_tab_idx = None;
+                    self.focus_terminal_requested = true;
+                }
             }
         }
 
@@ -7700,7 +7811,7 @@ impl eframe::App for RustyBoxApp {
                         ui.heading("🚀 RustyBox");
                         ui.label(RichText::new(tr(lang, "Complete Remote Toolbox & Terminal Suite in Pure Rust", "Bộ công cụ Terminal & Quản trị từ xa toàn diện viết bằng Rust")).strong());
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "Version v1.4.16", "Phiên bản v1.4.16")).color(Color32::from_rgb(147, 197, 253)).strong());
+                        ui.label(RichText::new(tr(lang, "Version v1.42", "Phiên bản v1.42")).color(Color32::from_rgb(147, 197, 253)).strong());
                         ui.add_space(8.0);
                         ui.label(tr(lang, "High-performance, zero-install, lightweight remote terminal toolbox.", "Gọn nhẹ, hiệu năng cao, không cần cài đặt."));
                         ui.label(tr(lang, "Runs natively on Windows, macOS, and Linux.", "Chạy trực tiếp trên Windows, macOS và Linux."));

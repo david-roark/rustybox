@@ -203,6 +203,9 @@ impl<'a> TerminalWidget<'a> {
         let drag_origin_id = egui::Id::new("term_drag_origin").with(&self.tab_id);
         let sb_drag_id = egui::Id::new("term_sb_drag").with(&self.tab_id);
         let init_focus_id = egui::Id::new("term_init_focus").with(&self.tab_id);
+        let copied_toast_id = response.id.with("copied_toast_until");
+        let context_url_id = response.id.with("context_menu_url");
+        let mut show_copied_toast = false;
 
         let clear_selection_in_ui = |ui: &mut egui::Ui| {
             ui.data_mut(|d| {
@@ -350,6 +353,7 @@ impl<'a> TerminalWidget<'a> {
                         if !text.is_empty() {
                             if self.copy_on_select {
                                 copy_text_to_clipboard(ui, &text);
+                                show_copied_toast = true;
                             } else {
                                 copy_text_to_primary_selection(&text);
                             }
@@ -373,6 +377,7 @@ impl<'a> TerminalWidget<'a> {
                     if !text.is_empty() {
                         if self.copy_on_select {
                             copy_text_to_clipboard(ui, &text);
+                            show_copied_toast = true;
                         } else {
                             copy_text_to_primary_selection(&text);
                         }
@@ -394,6 +399,7 @@ impl<'a> TerminalWidget<'a> {
                     if !text.is_empty() {
                         if self.copy_on_select {
                             copy_text_to_clipboard(ui, &text);
+                            show_copied_toast = true;
                         } else {
                             copy_text_to_primary_selection(&text);
                         }
@@ -432,8 +438,31 @@ impl<'a> TerminalWidget<'a> {
                         let _ = self.session.write_bytes(&rel_seq);
                     }
                 } else if !scrollbar_rect.contains(pos) {
-                    selection = None;
-                    drag_origin = None;
+                    if shift_held && let Some((anchor, _)) = selection {
+                        let end_cell = pos_to_abs_cell(pos, scrollback_offset);
+                        selection = Some((anchor, end_cell));
+                        drag_origin = None;
+                        if anchor != end_cell {
+                            let mut parser = self.session.parser.lock();
+                            let text = extract_selection_text_with_scrollback(
+                                parser.screen_mut(),
+                                anchor,
+                                end_cell,
+                            );
+                            drop(parser);
+                            if !text.is_empty() {
+                                if self.copy_on_select {
+                                    copy_text_to_clipboard(ui, &text);
+                                    show_copied_toast = true;
+                                } else {
+                                    copy_text_to_primary_selection(&text);
+                                }
+                            }
+                        }
+                    } else {
+                        selection = None;
+                        drag_origin = None;
+                    }
                 }
             }
 
@@ -582,10 +611,45 @@ impl<'a> TerminalWidget<'a> {
         }
 
         // Right-Click Context Menu (MobaXterm TFORMRIGHTCLICKMENU)
+        if secondary_clicked {
+            let detected_url = hover_pos
+                .filter(|p| rect.contains(*p))
+                .and_then(|pos| {
+                    let (abs_r, c) = pos_to_abs_cell(pos, scrollback_offset);
+                    let mut parser = self.session.parser.lock();
+                    let (_, cols_nz) = parser.screen().size();
+                    let max_c = (cols_nz.get() as usize).saturating_sub(1);
+                    let row_str = read_abs_row_string(parser.screen_mut(), abs_r, 0, max_c);
+                    detect_row_urls(&row_str)
+                        .into_iter()
+                        .find(|(us, ue, _)| c >= *us && c <= *ue)
+                        .map(|(_, _, u)| u)
+                });
+            ui.data_mut(|d| {
+                if let Some(url) = detected_url {
+                    d.insert_temp(context_url_id, url);
+                } else {
+                    d.remove_temp::<String>(context_url_id);
+                }
+            });
+        }
         let lang = self.language;
         if !self.right_click_paste || shift_held || ctrl_held_now {
             response.context_menu(|ui| {
                 ui.set_min_width(210.0);
+
+                if let Some(link_url) = ui.data(|d| d.get_temp::<String>(context_url_id)) {
+                    if ui.button(tr(lang, "🔗 Copy Link", "🔗 Sao chép liên kết")).clicked() {
+                        copy_text_to_clipboard(ui, &link_url);
+                        show_copied_toast = true;
+                        ui.close_menu();
+                    }
+                    if ui.button(tr(lang, "🌐 Open Link", "🌐 Mở liên kết")).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&link_url));
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                }
 
                 let has_selection = selection.map(|(s, e)| s != e).unwrap_or(false);
                 if has_selection
@@ -597,6 +661,7 @@ impl<'a> TerminalWidget<'a> {
                             drop(parser);
                             if !text.is_empty() {
                                 copy_text_to_clipboard(ui, &text);
+                                show_copied_toast = true;
                             }
                         }
                         selection = None;
@@ -963,21 +1028,63 @@ impl<'a> TerminalWidget<'a> {
                 painter.rect_filled(thumb_rect, 3.0, thumb_color);
             }
 
-            // Floating Scrollback Indicator Pill when viewing history
+            if show_copied_toast {
+                let until = ui.input(|i| i.time) + 1.2;
+                ui.data_mut(|d| d.insert_temp(copied_toast_id, until));
+            }
+            let now = ui.input(|i| i.time);
+            let copied_until: f64 = ui.data(|d| d.get_temp(copied_toast_id)).unwrap_or(0.0);
+            if now < copied_until {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+                let right_offset = if scrollback_offset > 0 { 290.0 } else { 14.0 };
+                let toast_w = 104.0;
+                let toast_rect = Rect::from_min_size(
+                    pos2((rect.right() - toast_w - right_offset).max(rect.left() + 8.0), rect.top() + 6.0),
+                    vec2(toast_w, 22.0),
+                );
+                painter.rect(
+                    toast_rect,
+                    5.0,
+                    Color32::from_rgba_unmultiplied(20, 83, 45, 235),
+                    Stroke::new(1.0_f32, Color32::from_rgb(74, 222, 128)),
+                );
+                painter.text(
+                    toast_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    tr(self.language, "📋 Copied!", "📋 Đã chép!"),
+                    FontId::proportional(11.0),
+                    Color32::from_rgb(220, 252, 231),
+                );
+            }
+
+            // Floating Scrollback Indicator Pill when viewing history (clickable jump-to-bottom)
             if scrollback_offset > 0 {
                 let badge_text = format!(
-                    "📜 History: -{} lines (Scroll down or press any key)",
+                    "📜 History: -{} lines · ⬇ Bottom",
                     scrollback_offset
                 );
-                let badge_w = 300.0_f32.min(rect.width() - 20.0);
+                let badge_w = 270.0_f32.min(rect.width() - 20.0);
                 let badge_rect = Rect::from_min_size(
                     pos2(rect.right() - badge_w - 12.0, rect.top() + 6.0),
                     vec2(badge_w, 22.0),
                 );
+                let badge_resp = ui.interact(
+                    badge_rect,
+                    response.id.with("scroll_bottom_pill"),
+                    Sense::click(),
+                );
+                if badge_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let bg = if badge_resp.hovered() {
+                    Color32::from_rgba_unmultiplied(37, 63, 98, 245)
+                } else {
+                    Color32::from_rgba_unmultiplied(30, 41, 59, 230)
+                };
                 painter.rect(
                     badge_rect,
                     5.0,
-                    Color32::from_rgba_unmultiplied(30, 41, 59, 230),
+                    bg,
                     Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)),
                 );
                 painter.text(
@@ -987,6 +1094,11 @@ impl<'a> TerminalWidget<'a> {
                     FontId::proportional(11.0),
                     Color32::from_rgb(186, 230, 253),
                 );
+                if badge_resp.clicked() {
+                    let mut parser = self.session.parser.lock();
+                    parser.screen_mut().set_scrollback(0);
+                    ui.memory_mut(|m| m.request_focus(response.id));
+                }
             }
         }
 
@@ -2092,6 +2204,12 @@ pub fn find_word_bounds_in_row(
         return (col, col);
     }
     let c = col.min(chars.len().saturating_sub(1));
+    // If double-clicked inside a URL, select the full URL (including ?, =, &, #, %, +)
+    for (u_start, u_end, _) in detect_row_urls(&row_str) {
+        if c >= u_start && c <= u_end {
+            return (u_start, u_end);
+        }
+    }
     let is_word_char = |ch: char| {
         ch.is_alphanumeric()
             || ch == '_'

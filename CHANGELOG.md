@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [v1.42] - 2026-12-03
+### Improved (Terminal, Tab Focus, URL Copy & SFTP Daily Workflow UX)
+- **Compact Two-Segment Versioning (`v1.42`):**
+  - Switched RustyBox release versioning to the streamlined two-part format (`v1.42`, `v1.43`, ...).
+- **Terminal Selection, URL Copy & Scrollback UX (`src/terminal/widget.rs`):**
+  - Double-clicking anywhere inside a detected URL now selects the complete URL (including query parameters and fragments `?`, `=`, `&`, `#`, `%`, `+`).
+  - Added **`🔗 Copy Link`** and **`🌐 Open Link`** directly to the terminal right-click context menu when hovering a URL.
+  - Added **`Shift + Click`** selection extension from the current anchor, a brief **`📋 Copied!`** feedback pill on copy, and clickable **`📜 History: -N lines · ⬇ Bottom`** jump-to-bottom pill.
+- **Tab Focus Retention & Safe SSH Tab Closing (`src/app.rs`):**
+  - Automatically restores keyboard focus to the active terminal pane after switching tabs (`Click`, `Ctrl+PageUp/PageDown`, `Ctrl+Tab`), closing `Ctrl+F` search, or dismissing modals.
+  - Added a lightweight confirmation dialog when closing a live SSH tab (`Enter` to close, `Esc` to keep open; hold `Shift` while clicking `×` to close immediately).
+  - Enhanced the multi-line paste confirmation modal with `Ctrl+Enter` execute, `Esc` cancel, and a per-session **"Don't ask again in this session"** toggle.
+- **SFTP Quick Filter & Path Input Ergonomics (`src/sftp/mod.rs`, `src/sftp/ui.rs`):**
+  - Added an instant client-side **`🔍 Filter files...`** bar under the SFTP path bar (supports both Local and Remote listings, `Esc`/`✖` to clear, auto-resets on directory change).
+  - Pressing `Esc` while editing the SFTP path bar now restores the active path and releases focus cleanly.
+
 ## [v1.4.16] - 2026-12-01
 ### Fixed & Hardened (SFTP Safety, Atomic Transfers & POSIX Path/Command Handling)
 - **Atomic Single-File Upload & Download with Flush Verification (`src/sftp/remote.rs`):**

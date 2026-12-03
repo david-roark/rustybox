@@ -360,6 +360,10 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         if path_copy_requested {
             copy_text_to_clipboard(ui, &explorer.path_input);
         }
+        if path_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            explorer.path_input = current_path_str.clone();
+            path_resp.surrender_focus();
+        }
         if path_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             let trimmed = explorer.path_input.trim().to_string();
             if !trimmed.is_empty() {
@@ -507,6 +511,42 @@ pub fn render_sftp_sidebar(ui: &mut Ui, explorer: &mut FileExplorer, lang: AppLa
         if let Some(target) = jump_to {
             explorer.set_path(target);
         }
+
+        // 2a. QUICK FILE FILTER BAR (instant client-side filtering)
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let clear_btn_w = if explorer.name_filter.is_empty() { 0.0 } else { 24.0 };
+            let filter_w = (ui.available_width() - clear_btn_w - 4.0).max(80.0);
+            let filter_resp = ui.add_sized(
+                [filter_w, 22.0],
+                TextEdit::singleline(&mut explorer.name_filter)
+                    .font(FontId::proportional(11.5))
+                    .margin(Margin::symmetric(6.0, 3.0))
+                    .hint_text(tr(lang, "🔍 Filter files...", "🔍 Lọc nhanh tệp...")),
+            );
+            let mut filter_changed = filter_resp.changed();
+            if filter_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if !explorer.name_filter.is_empty() {
+                    explorer.name_filter.clear();
+                    filter_changed = true;
+                }
+                filter_resp.surrender_focus();
+            }
+            if !explorer.name_filter.is_empty()
+                && ui.add_sized([20.0, 20.0], egui::Button::new(RichText::new("✖").size(10.5))).on_hover_text(tr(lang, "Clear filter (Esc)", "Xóa bộ lọc (Esc)")).clicked()
+            {
+                explorer.name_filter.clear();
+                filter_changed = true;
+            }
+            if filter_changed {
+                if explorer.is_remote {
+                    explorer.apply_remote_filter_and_sort();
+                } else {
+                    explorer.refresh();
+                }
+            }
+        });
 
         // 2b. MOBAXTERM SFTP CONTROLS (Remote monitoring & Follow terminal folder)
         ui.add_space(3.0);
